@@ -339,6 +339,51 @@ New-Item -ItemType Junction `
 
 重启后侧边栏底部就会出现 **🗑 会话管理**。
 
+### 入口无条件独占一行、排在最底部
+
+`sidebar.footer.action` 是 **list 插槽**，`dsh-opendesign-go-meter` 在同一行里放了一张费用卡。
+本插件的入口**始终单独占一行、位于该行所有其它成员下方**。
+
+| 机制 | 为什么必须这样 |
+|---|---|
+| `*:has(> [data-slot="sidebar.footer.action"] > .dshdel-entry:not(.rail)){flex-wrap:wrap !important}` | footer 行是 `display:flex`、默认 row + nowrap。只给自己 `flex-basis:100%` 没用 —— 行不换行，只会把所有成员挤扁。必须让**行**换行；`:has()` 精确命中「含有本入口的那一行」，不误伤别的 footer 行 |
+| `.dshdel-entry:not(.rail){flex-basis:100%;flex-grow:0;flex-shrink:0}` | 换行后占满整行 |
+| `order:9999` | 兜底：即使别的成员注册顺序更靠后，也排在最后 |
+
+> **为什么用 CSS `!important` 而不是 JS 改内联样式**：go-meter 用 `MutationObserver` 反复把行的
+> 内联样式改回去（宽侧边栏时会显式清空 `flexWrap`），内联对内联必然打架；样式表的 `!important`
+> 对内联恒胜，两边各写各的、互不覆盖。
+
+**共处一行时不破相**（别的主题/缩放/插件组合下仍可能被塞到同一行）：
+
+| 现象 | 原因 | 保证 |
+|---|---|---|
+| 按钮被拉成 205px 高，文字飘在中间 | 行是 flex，默认 `align-items:stretch` | `align-self:center` |
+| 被挤到 105px，末尾「理」字切成半个 | flex 项默认 `min-width:auto`，拒绝收缩却仍按内容排版 | `min-width:0` + `max-width:100%` + `overflow:hidden` |
+| 被顶出行外（溢出 8px） | 内边距**不可收缩**，等于焊死 20px 最小宽度 | 按钮 `padding:0`，内边距下沉到 `.dshdel-entry-inner` |
+| 只剩「会…」这种半个词 | 一直按「图标 + 文字」排 | 量自己的宽度，低于 `ENTRY_COMPACT_PX`（110px）挂 `.compact`：藏标签、收内边距、图标居中；`aria-label` 保可访问性 |
+| 收起侧边栏后按钮消失（只剩 2px） | 用 `@container` 判定：`container-type:inline-size` 让盒子按「尺寸封闭」计算，父级宽度 auto 时 inline-size 退化成 0 | 不用容器查询，改用 `ResizeObserver` 量宽 + 插槽给的 `wide` |
+
+**收起侧边栏（图标栏）**：按钮 36×36 圆形、只放图标，与官方 footer 动作同一套几何。
+这里 go-meter 的费用卡收不窄，会把整行撑到 115px 并居中（行中心仍与图标栏中心重合），
+留在流里的入口会被顶出屏幕；所以图标栏时入口**脱离流**：行当定位上下文，
+入口 `left:50% + translateX(-50%)` 对齐行中心、`bottom` 贴底，行上用 `padding-bottom:44px`
+给它预留跑道（不预留就会压在 meter 的进度条上）。
+
+> `align-self:center` 在这里**不管用**：它作用在交叉轴，行还是 row 的时候对水平位置毫无影响。
+
+图标是 currentColor 描边的内联 SVG，不用 emoji（Windows 的彩色 emoji 在 18px 下是模糊位图，
+和旁边的线性图标不是一套）。标签还有 `text-overflow:ellipsis`，任何宽度下都不会半个字。
+
+实测（侧边栏 280px / 图标栏 55px，与 go-meter 同装）：
+
+| 场景 | 结果 |
+|---|---|
+| 宽侧边栏 + 费用卡 | 入口 264×30，独占一整行，位于「今日 ¥…」与「峰时…」之下、账号行之上 |
+| 与费用卡同一行（人为挤压） | 66×26 纯图标 / 144×33 完整文字，不拉伸、不溢出、无半个字 |
+| 收起侧边栏 | 36×36 圆按钮，图标居中，完全在 55px 栏内，与 meter 进度条不重叠 |
+| 收起 → 展开 | 回到 264×30 完整文字 |
+
 ---
 
 ## 设置

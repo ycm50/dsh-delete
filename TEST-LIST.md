@@ -49,3 +49,22 @@
 | 引用扫描 | 全库统计「被其它会话引用」与「只被当前会话引用」；**无 image 块的 `meta.path` 不进候选**（真实日志里 `.cpp` 之类也带 `meta.path`） |
 | 磁盘删除 | 共享项跳过并标 `forceable`；独占项进入删除计划；`allowReferenced` 强制模式；实际落盘、共享文件不动、`reclaimedBytes`；重复执行不报假成功、按路径去重、原因分类正确 |
 | 变体缓存 | `<home>/cache/attachments/request-images` 只计数不删除 |
+
+## 侧边栏底部入口的排版（真机 bug 回归）
+
+`sidebar.footer.action` 是**共享**的 list 行，同行还有别的插件的块（费用面板实测 196×205）。
+真机上出过两处破相，都在 CSS 层面守：
+
+| 组 | 覆盖 | 在哪套 |
+|---|---|---|
+| 不被拉高 | `.dshdel-entry{align-self:center}` —— footer 行默认 `align-items:stretch`，没有这条会被同行 205px 的费用卡拉成一样高 | client-smoke |
+| 能被压窄 | `min-width:0` + `max-width:100%` + `box-sizing:border-box` + `overflow:hidden` —— flex 项默认 `min-width:auto` 拒绝收缩，按钮停在 105px 却仍按内容排版，末尾汉字被切半个 | client-smoke |
+| 截断方式 | 标签 `white-space:nowrap` + `text-overflow:ellipsis` + 自身 `min-width:0`；图标 `flex:none` 不参与收缩 | client-smoke |
+| 内边距下沉 | 按钮 `padding:0`；内边距在 `.dshdel-entry-inner` 上 —— 内边距**不可收缩**，留在按钮上等于焊死 20px 最小宽度（实测把按钮顶出行外 8px） | client-smoke |
+| 极窄降级 | `.compact` 藏掉标签、内部内边距收窄、图标居中；`.rail` 固定 36×36 圆按钮 | client-smoke |
+| **禁止容器查询** | 断言 CSS 里**没有** `container-type` / `@container` —— `container-type:inline-size` 会让盒子按尺寸封闭计算，收起侧边栏（父级宽度 auto）时 inline-size 退化为 0，按钮被压成 2px、文字全没（真机踩到过） | client-smoke |
+| 图标 | `.dshdel-entry-icon` 用 `color:currentColor` 描边，不用彩色 emoji（Windows 的 emoji 在 18px 下是模糊位图，与线性图标不一致） | client-smoke |
+| **无条件独占一行、排最底** | 行默认 row+nowrap，只给自己 `flex-basis:100%` 无效；必须有「让行换行」的 `:has()` + `!important` 规则（go-meter 用 MutationObserver 反复清内联 `flexWrap`，内联对内联必然打架，样式表 `!important` 恒胜），且图标栏时不能开 wrap（那时行是 column） | client-smoke |
+| 占满一行 | `.dshdel-entry:not(.rail)` 有 `flex-basis:100%`；`order:9999` 兜底排最后（注册顺序更靠后的成员也压不住） | client-smoke |
+| 图标栏脱离流 | meter 费用卡把图标栏里的行撑到 115px 并居中，留在流里的入口被顶出屏幕（实测 left=49 / 栏宽 55）。图标栏时 `position:absolute` + `left:50%`/`translateX(-50%)` 对齐行中心、`bottom` 贴底，行上 `padding-bottom:44px` 预留跑道（否则压在 meter 进度条上） | client-smoke |
+| 打开态 | 用 `.dshdel-entry-open` 类名表达，不写内联样式（HMR 重新求值不残留） | client-smoke |

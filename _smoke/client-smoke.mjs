@@ -102,6 +102,7 @@ const {
   fmtTokens,
   costForSelection,
   costTextOf,
+  CSS,
 } = mod._internals
 
 // ------------------------------------------------------------- 测试数据
@@ -264,6 +265,7 @@ eq(t('remove'), '删除选中', '无参数词条')
 const H = '11111111-0000-4000-8000-00000000000b' // 根：磁盘写 session-<H>，快照写 <H>
 const I = '22222222-0000-4000-8000-00000000000c' // 子 agent：磁盘写 <I>，父 id 写 session-<H>
 const J = '33333333-0000-4000-8000-00000000000d' // 只在快照里（宿主内存里的会话）
+const K = '44444444-0000-4000-8000-00000000000e' // 分支（fork）：有 parentId，但不是子 agent
 
 const inventory2 = {
   items: [
@@ -295,14 +297,16 @@ const snapshot2 = {
   [H]: { id: H, title: '', displayTitle: 'Downloads', cwd: 'C:\\w', parentId: '', origin: '', running: false, blank: false, updatedAt: 9000 },
   [I]: { id: I, title: '', displayTitle: 'Downloads', cwd: 'C:\\w', parentId: 'session-' + H, origin: 'subagent', running: true, blank: false, updatedAt: 8000 },
   [J]: { id: J, title: '', displayTitle: 'Downloads', cwd: 'C:\\w', parentId: '', origin: '', running: false, blank: false, updatedAt: 7000 },
+  [K]: { id: K, title: '分支会话', displayTitle: '分支会话', cwd: 'C:\\w', parentId: 'session-' + H, origin: 'branch', running: false, blank: false, updatedAt: 7500 },
 }
 
 const rows2 = buildRows(inventory2, snapshot2)
-eq(rows2.length, 3, '两种 id 写法必须合并成 3 行（旧版会多出一行"仅磁盘"）')
+eq(rows2.length, 4, '两种 id 写法必须合并成 4 行（含分支行）')
 const byKey2 = new Map(rows2.map((r) => [identityKey(r.id), r]))
 const rowH = byKey2.get(H)
 const rowI = byKey2.get(I)
 const rowJ = byKey2.get(J)
+const rowK = byKey2.get(K)
 ok(rowH !== undefined, '磁盘上带前缀的会话应出现在合并结果里')
 ok(rowI !== undefined, '磁盘上裸 uuid 的子 agent 应出现在合并结果里')
 eq(rowH.id, H, '行的 id 优先取快照里的那个（宿主认识的写法）')
@@ -314,12 +318,14 @@ eq(rowI.running, true, '子 agent 的运行状态来自快照')
 eq(rowI.parentId, 'session-' + H, '父 id 保留宿主写法')
 eq(rowJ.title, 'Downloads', '只有快照的会话退回 DSH 的 displayTitle')
 eq(rowH.paths, 1, '合并后路径数来自磁盘盘点')
+eq(rowK.isSubagent, false, '分支（fork）有 parentId 但不是子 agent')
+eq(rowK.parentId, 'session-' + H, '分支的父 id 仍保留（用于树形展示）')
 
 const tree2 = buildTree(rows2)
 eq(tree2.roots.length, 2, '父 id 与子行 id 写法不同也要能挂上（H / J 是根）')
-eq(tree2.childrenOf.get(H), [I], '子 agent 挂在父行下（跨前缀写法）')
-eq(descendantsOf(tree2, H), [I], '后代计算跨前缀写法')
-eq(subagentIds(rows2).sort(), [I], '「全选子 agent」只挑真正的子 agent 行')
+eq(tree2.childrenOf.get(H), [I, K], '子 agent 和分支都挂在父行下（跨前缀写法）')
+eq(descendantsOf(tree2, H).sort(), [I, K].sort(), '后代计算跨前缀写法，含分支')
+eq(subagentIds(rows2).sort(), [I], '「全选子 agent」只挑真正的子 agent，不含分支')
 
 // 纯函数：id 归一与路径末段
 eq(identityKey('session-' + H), H, 'identityKey 剥掉 session- 前缀')
@@ -688,6 +694,88 @@ ok(!threw, 'apply(undefined / null / {}) 都不应抛错')
   eq(noCache, t('imgCostNoCache', { base: '0.6', total: '385k' }), '平时命中率 <5% → 改成「不会额外损失缓存」的说法')
 }
 
+// ------------------------------------------------- 侧边栏底部入口的排版（真机 bug 回归）
+
+{
+  // 背景：`sidebar.footer.action` 是**共享**的 list 行，同一行里别的插件会放
+  // 200px 级别高的块（实测 205px 的费用卡）。真机上破相两处：
+  //   ① 按钮被 stretch 拉成 205px 高，文字孤零零飘在中间；
+  //   ② 按钮被挤到 105px 宽却仍按内容排版，末尾汉字被从中间切成半个字。
+  // 这两条是 CSS 层面的保证，离线只能守着规则本身；真实布局度量要在装好的
+  // 测试 profile 里用浏览器量（宽度 34/68/144/264 四档都已人工复核）。
+
+  const rule = (selector) => {
+    const hit = CSS.split('\n').find((line) => line.startsWith(selector + '{'))
+    return hit === undefined ? '' : hit.slice(selector.length + 1, -1)
+  }
+
+  const entry = rule('.dshdel-entry')
+  ok(entry.includes('align-self:center'), '入口必须 align-self:center —— 否则会被同行的 205px 费用卡拉成一样高')
+  ok(entry.includes('padding:0'), '内边距不能留在按钮上：内边距不可收缩，会变成最小宽度把按钮顶出行外（实测 22px 时溢出 8px）')
+  ok(entry.includes('min-width:0'), '入口必须 min-width:0 —— 否则 flex 项拒绝收缩，末尾汉字被切半个')
+  ok(entry.includes('max-width:100%'), '入口不得超过行宽（宽侧边栏下也不能溢出）')
+  ok(entry.includes('overflow:hidden'), '入口要自己兜住溢出，不能把内容顶到行外')
+  ok(entry.includes('box-sizing:border-box'), '入口按 border-box 计量，宽度才和行宽一致')
+
+  const label = rule('.dshdel-entry-label')
+  ok(label.includes('text-overflow:ellipsis'), '标签必须能省略号截断，而不是切半个字')
+  ok(label.includes('min-width:0'), '标签是 flex 项，也要 min-width:0 才能收缩')
+  ok(label.includes('white-space:nowrap'), '标签不换行（换行会把行撑高）')
+
+  ok(rule('.dshdel-entry-icon').includes('flex:none'), '图标不参与收缩')
+
+  // 极窄时退成纯图标，靠组件量宽度后挂 `.compact`；**不能**用容器查询 ——
+  // `container-type:inline-size` 让被查询的盒子按「尺寸封闭」计算，收起侧边栏（父级宽度
+  // auto）时 inline-size 退化成 0，按钮直接消失（真机实测 2px）。
+  ok(!CSS.includes('container-type'), '不许用 container-type：折叠成图标栏时 inline-size 会退化成 0，按钮消失')
+  ok(!CSS.includes('@container'), '不许用 @container，理由同上')
+
+  const compact = rule('.dshdel-entry.compact .dshdel-entry-label')
+  ok(compact.includes('display:none'), 'compact 时藏掉标签，避免只剩「会…」这样的半个词')
+  const compactInner = rule('.dshdel-entry.compact .dshdel-entry-inner')
+  ok(compactInner.includes('padding'), 'compact 时收窄 inner 的内边距')
+  ok(compactInner.includes('justify-content:center'), 'compact 时图标居中')
+
+  const body = rule('.dshdel-entry-body')
+  ok(body.includes('min-width:0'), '容器本身也要能收缩')
+  ok(!body.includes('padding'), '容器自己不留下内边距：内边距放在 inner 上，压缩时才收得掉')
+
+  const inner = rule('.dshdel-entry-inner')
+  ok(inner.includes('padding:5px 10px'), '内边距下沉到 inner：按钮再窄也不会因为内边距而卡住')
+
+  // 收起侧边栏的图标栏：36px 圆按钮，只放图标
+  const rail = rule('.dshdel-entry.rail')
+  ok(rail.includes('width:36px'), '图标栏态固定 36px（与官方 footer 动作一致）')
+  ok(rule('.dshdel-entry.rail .dshdel-entry-inner').includes('padding:0'), '图标栏态不留内边距')
+
+  // 「无条件排最底」：行默认 row + nowrap，必须让**行**换行，本项才可能独占一行。
+  // 用 :has() + !important：dsh-opendesign-go-meter 用 MutationObserver 反复改行的内联样式
+  // （宽侧边栏时会显式清空 flexWrap），内联对内联必然打架，样式表的 !important 恒胜。
+  const rowRule = CSS.split('\n').find((line) => line.includes('flex-wrap:wrap!important'))
+  ok(rowRule !== undefined, '要有「让 footer 行换行」的规则，否则 flex-basis:100% 无效、永远挤在一行')
+  ok(rowRule !== undefined && rowRule.includes(':has('), '必须用 :has() 精确命中「含有本插件入口的那一行」，不能误伤别的 footer 行')
+  ok(rowRule !== undefined && rowRule.includes('!important'), '必须 !important，否则压不过同行的内联样式')
+  ok(rowRule !== undefined && rowRule.includes('.dshdel-entry:not(.rail)'), '图标栏时不能开 wrap（那时行是 column，wrap 会变纵向换行）')
+
+  const fullRow = rule('.dshdel-entry:not(.rail)')
+  ok(fullRow.includes('flex-basis:100%'), '入口要占满一行，必须 flex-basis:100%')
+  ok(entry.includes('order:9999'), 'order 兜底：注册顺序再靠后也排到最末')
+
+  // 图标栏：meter 的费用卡把行撑宽、行又居中对齐，本项会被顶出屏幕（实测 left=49、栏宽 55）。
+  // 唯一稳定解是脱离流并对齐到「行中心 = 图标栏中心」。
+  const railRow = CSS.split('\n').find((line) => line.includes('.dshdel-entry.rail){position:relative'))
+  ok(railRow !== undefined, '图标栏时行要是定位上下文')
+  ok(railRow !== undefined && railRow.includes('padding-bottom'), '要给绝对定位的按钮预留跑道，否则它压在 meter 的进度条上（实测重叠）')
+  const railBox = rule('.dshdel-entry.rail')
+  ok(railBox.includes('position:absolute'), '图标栏按钮脱离流：行被 meter 撑宽且居中，留在流里会被顶出屏幕')
+  ok(railBox.includes('left:50%') && railBox.includes('translateX(-50%)'), '水平居中到行中心（= 图标栏中心）')
+  ok(railBox.includes('bottom:'), '垂直贴底 —— 用户要求无条件在最底部')
+  ok(rule('.dshdel-entry-icon').includes('color:currentColor'), '图标用 currentColor 描边，随主题走（不用彩色 emoji）')
+
+
+  ok(rule('.dshdel-entry-open').includes('background'), '打开态用类名表达，不写内联样式')
+}
+
 // ------------------------------------------------------------------- 收尾
 
 console.log(`dsh-delete client smoke: ${passed} 条通过, ${failures.length} 条失败`)
@@ -696,3 +784,4 @@ if (failures.length > 0) {
   process.exit(1)
 }
 console.log('全部通过 ✅')
+

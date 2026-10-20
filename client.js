@@ -873,7 +873,7 @@ window.__ModuleLoader__.load({
           row.updatedAt = Number(meta.lastPromptAt) || Number(meta.createdAt) || 0
         }
         row.blank = row.blank || meta.blank === true
-        if (meta.isSubagent === true || row.parentId !== '') row.isSubagent = true
+        if (meta.isSubagent === true) row.isSubagent = true
         if (row.subagentLabel === '' && typeof meta.subagentLabel === 'string') row.subagentLabel = meta.subagentLabel
       }
 
@@ -897,7 +897,6 @@ window.__ModuleLoader__.load({
       const rows = [...byKey.values()].filter((row) => !row.blank || row.bytes > 0)
       for (const row of rows) {
         row.diskOnly = !row.inSnapshot && row.bytes > 0
-        if (row.parentId !== '') row.isSubagent = true
         if (row.title === '') {
           const display = row.displayTitle
           if (display !== '' && display !== row.id) row.title = display
@@ -1083,7 +1082,54 @@ window.__ModuleLoader__.load({
       '.dshdel-result{padding:10px 16px;border-top:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.1));font-size:12px}',
       '.dshdel-warn{color:var(--color-amber-500,#e0a800);font-size:12px;padding:8px 16px 0}',
       '.dshdel-err{color:var(--color-red-500,#e74c3c)}',
-      '.dshdel-entry{width:100%;display:flex;align-items:center;gap:8px;text-align:left}',
+      // ---- 侧边栏底部入口 ----
+      //
+      // `sidebar.footer.action` 是共享的 list 行：dsh-opendesign-go-meter 在同一行里放一张
+      // 196×205 的费用卡。用户要的是**入口无条件独占一行、排在最底部**。三件事配合：
+      //
+      // ① 让行换行（`:has()` 精确命中「含有本插件入口的那一行」）：
+      //    footer 行是 `display:flex`、默认 row + nowrap，只给自己 `flex-basis:100%` 没用
+      //    —— 行不换行，只会把所有成员挤扁。必须让行本身变成 wrap。
+      //    用 CSS `!important` 而不是在 JS 里写 `row.style.flexWrap`：那个插件用
+      //    MutationObserver 反复改行的内联样式（宽侧边栏时还会显式清空 flexWrap），
+      //    内联对内联必然打架；样式表的 `!important` 对内联恒胜，两边各写各的、互不覆盖。
+      //    只在非图标栏时开启：收起侧边栏后那一行被插件改成 column，wrap 会变成纵向换行。
+      //
+      // ② 自己占满一行：`flex-basis:100%` + 不伸缩 + `order:9999`（注册顺序再靠后也排最后）。
+      //
+      // ③ 即使被别的成员夹在同一行也不破相（同侧边栏的其它主题/缩放下会发生）：
+      //    align-self:center —— 行是 row 时默认 stretch，会被拉成 205px 高，文字飘在中间；
+      //    min-width:0       —— flex 项默认 auto 拒绝收缩，末尾汉字会被切成半个；
+      //    padding:0         —— 内边距不可收缩，等于焊死 20px 最小宽度，会被顶出行外；
+      //                       内边距下沉到 inner；放不下整个标签时退成纯图标（`.compact`）。
+      //
+      // 不用容器查询：`container-type:inline-size` 会让盒子按「尺寸封闭」计算，收起侧边栏
+      // （父级宽度 auto）时 inline-size 退化成 0，按钮直接消失 —— 真机踩到过。
+      '*:has(> [data-slot="sidebar.footer.action"] > .dshdel-entry:not(.rail)){flex-wrap:wrap!important}',
+      '.dshdel-entry{flex:0 1 auto;order:9999;width:100%;max-width:100%;min-width:0;align-self:center;box-sizing:border-box;padding:0;display:flex;align-items:center;text-align:left;overflow:hidden}',
+      // 占满一行。排除 `.rail`：图标栏里行是 column，`flex-basis` 会变成高度。
+      '.dshdel-entry:not(.rail){flex-basis:100%;flex-grow:0;flex-shrink:0}',
+      '.dshdel-entry-body{flex:1 1 auto;min-width:0;display:flex}',
+      '.dshdel-entry-inner{flex:1 1 auto;min-width:0;box-sizing:border-box;padding:5px 10px;display:flex;align-items:center;gap:8px}',
+      '.dshdel-entry-icon{flex:none;display:block;color:currentColor}',
+      '.dshdel-entry-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      // 放不下整个标签时退成纯图标并居中（阈值 ENTRY_COMPACT_PX）。收起侧边栏的图标栏
+      // 也走这一套：那里按钮只剩 36px，只放一个图标。
+      '.dshdel-entry.compact .dshdel-entry-label{display:none}',
+      '.dshdel-entry.compact .dshdel-entry-inner{padding:5px 2px;justify-content:center}',
+      // ---- 收起侧边栏（图标栏）----
+      // 图标栏只有 56px 宽，而 dsh-opendesign-go-meter 的费用卡在这里收不窄，把自己和整行都
+      // 撑宽了。DSH 给这一行的是 `justify-content:center` + `width:auto`，于是行被撑到
+      // 115px（left=-30，但**中心仍与图标栏中心重合**），排在后面的我们被顶到屏幕外
+      // （实测按钮 left=49 → 右边 85，图标栏只到 56）。
+      // 解法：行当定位上下文，按钮脱离流并水平居中到**行中心**（= 图标栏中心），
+      // 垂直贴底。`padding-bottom` 给按钮预留跑道，否则它会压在 meter 的进度条上。
+      // 不用 `align-self:center`：那管的是交叉轴，行还是 row 的时候对水平毫无作用。
+      '*:has(> [data-slot="sidebar.footer.action"] > .dshdel-entry.rail){position:relative;padding-bottom:44px}',
+      '.dshdel-entry.rail{position:absolute;left:50%;bottom:4px;transform:translateX(-50%);width:36px;max-width:36px;min-width:36px;height:36px;flex:none;margin:0;justify-content:center;border-radius:50%}',
+      '.dshdel-entry.rail .dshdel-entry-body{justify-content:center}',
+      '.dshdel-entry.rail .dshdel-entry-inner{padding:0;justify-content:center}',
+      '.dshdel-entry-open{background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.11))}',
       // ---- 图片管理 ----
       '.dshdel-img{display:flex;flex-direction:column;height:100%;min-height:0;font-size:12px}',
       '.dshdel-img-head{padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.1))}',
@@ -1144,23 +1190,106 @@ window.__ModuleLoader__.load({
       return baseName(row.cwd) || row.workspaceSlug
     }
 
-    /** 侧边栏底部的入口按钮。 */
-    function EntryButton() {
+    /**
+     * 入口图标：与侧边栏官方的线性图标同一套观感。
+     *
+     * 不用 emoji（🗑）：Windows 的彩色 emoji 字体在 18px 下是模糊的彩色位图，
+     * 和旁边一串等宽线条图标放在一起明显不是一套。这里画一个 currentColor 描边的
+     * 垃圾桶，随主题色走，任何缩放下都清晰。
+     */
+    function TrashIcon(props) {
+      const size = props.size ?? 16
+      return h(
+        'svg',
+        {
+          className: 'dshdel-entry-icon',
+          'aria-hidden': 'true',
+          focusable: 'false',
+          width: size,
+          height: size,
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.3,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+        h('path', { d: 'M2.5 4.5h11' }),
+        h('path', { d: 'M6.5 4.5V3.2a.7.7 0 0 1 .7-.7h1.6a.7.7 0 0 1 .7.7v1.3' }),
+        h('path', { d: 'M4 4.5l.6 8.4a1.2 1.2 0 0 0 1.2 1.1h4.4a1.2 1.2 0 0 0 1.2-1.1l.6-8.4' }),
+        h('path', { d: 'M6.7 7v4.2M9.3 7v4.2' }),
+      )
+    }
+
+    /** 低于这个内宽就退成纯图标：内边距 20 + 图标 15 + 间距 8 + 四个汉字 64 = 107，取整定 110。 */
+    const ENTRY_COMPACT_PX = 110
+
+    /**
+     * 侧边栏底部的入口按钮。
+     *
+     * 这个位置是**共享**的一行：`sidebar.footer.action` 是 list 插槽，同一行里还可能有
+     * 别的插件的块（实测有 205px 高、196px 宽的费用卡）。所以按钮不能假设自己独占一行 ——
+     * 宽高都由行内其它成员决定，两个方向都必须能被压得住（见 CSS 里的注释）：
+     *   - 行是 `display:flex`，默认 `align-items:stretch`：不加 `align-self:center`
+     *     按钮会被拉成旁边最高的那个的高度，文字孤零零飘在一大片空白中间；
+     *   - 我们是 flex 项，默认 `min-width:auto` 拒绝收缩：不加 `min-width:0`
+     *     按钮停在 105px 却仍按内容排版，末尾的汉字被从中间切开；
+     *   - 宽度不足以放下整个标签时退成纯图标（`.compact`），而不是留半截字。
+     */
+    function EntryButton(props) {
       const store = getStore()
       useStoreVersion(store)
       ensureStyle()
       const open = store.state.open
+      // 收起侧边栏时插槽会传 wide:false（此时 footer 只剩 36px 的图标位）。
+      const wide = props === null || props === undefined ? true : props.wide !== false
+      const ref = React.useRef(null)
+      const [boxWidth, setBoxWidth] = React.useState(0)
+
+      // 自己量宽度，而不是用容器查询：`container-type:inline-size` 会让被查询的盒子按
+      // 「尺寸封闭」计算，折叠成图标栏（父级宽度 auto）时 inline-size 退化成 0，按钮会消失。
+      React.useEffect(() => {
+        const element = ref.current
+        if (element === null || element === undefined) return undefined
+        const read = () => setBoxWidth(element.getBoundingClientRect().width)
+        read()
+        if (typeof ResizeObserver !== 'function') return () => {}
+        const observer = new ResizeObserver(read)
+        observer.observe(element)
+        return () => observer.disconnect()
+      }, [wide])
+
+      // 第一帧还没量到宽度（boxWidth === 0）时按「不压缩」渲染，避免闪一下图标。
+      const compact = boxWidth > 0 && boxWidth < ENTRY_COMPACT_PX
+      const className = [
+        'dshdel-btn',
+        'dshdel-entry',
+        wide ? '' : 'rail',
+        compact ? 'compact' : '',
+        open ? 'dshdel-entry-open' : '',
+      ].filter((part) => part !== '').join(' ')
       return h(
         'button',
         {
+          ref,
           type: 'button',
-          className: 'dshdel-btn dshdel-entry',
+          className,
           title: open ? t('entryOpen') : t('title'),
+          // 压缩/图标栏会把文字藏起来（见 CSS），所以标签必须独立给一份。
+          'aria-label': t('entry'),
           'aria-expanded': open,
           onClick: () => store.patch({ open: !open, result: null, confirm: false }),
         },
-        h('span', { 'aria-hidden': 'true' }, '🗑'),
-        h('span', null, t('entry')),
+        h(
+          'span',
+          { className: 'dshdel-entry-body' },
+          h(
+            'span',
+            { className: 'dshdel-entry-inner' },
+            h(TrashIcon, { size: wide ? 15 : 18 }),
+            h('span', { className: 'dshdel-entry-label' }, t('entry')),
+          ),
+        ),
       )
     }
 
@@ -1173,7 +1302,7 @@ window.__ModuleLoader__.load({
       const hasKids = kids.length > 0
       const meta = []
       if (row.running) meta.push(h('span', { className: 'dshdel-badge run', key: 'run' }, t('badgeRunning')))
-      if (row.isSubagent || row.parentId !== '') {
+      if (row.isSubagent) {
         meta.push(
           h(
             'span',
@@ -1547,9 +1676,9 @@ window.__ModuleLoader__.load({
       return [...add].filter((id) => tree.byId.has(id))
     }
 
-    /** 纯函数：所有「子 agent」行（有父 id，或磁盘元数据标了 isSubagent）。 */
+    /** 纯函数：所有「子 agent」行（只有真正的子 agent，分支不算）。 */
     function subagentIds(rows) {
-      return rows.filter((r) => r.isSubagent === true || r.parentId !== '').map((r) => r.id)
+      return rows.filter((r) => r.isSubagent === true).map((r) => r.id)
     }
 
     /** 批量选择：把当前勾选扩展为「含子 agent / 含团队成员 / 含整族」。 */
@@ -2190,7 +2319,9 @@ window.__ModuleLoader__.load({
           const register = (slot, id, order, render) => {
             disposers.push(slots.inject(slot, () => slots.register({ name: slot, id, order }, render)))
           }
-          register(ENTRY_SLOT, ENTRY_ID, 900, () => h(EntryButton, null))
+          // 直接用组件本身：插槽会把占用者 props（含 { wide }）展开传进来，
+          // 包一层 `() => h(EntryButton)` 会把它们吞掉，收起侧边栏时就看不出 wide=false。
+          register(ENTRY_SLOT, ENTRY_ID, 900, EntryButton)
           register(OVERLAY_SLOT, OVERLAY_ID, 900, () => h(Panel, { owner }))
           return () => {
             for (const dispose of disposers) {
@@ -2314,6 +2445,8 @@ window.__ModuleLoader__.load({
         fmtTokens,
         costForSelection,
         costTextOf,
+        // 侧边栏底部入口的样式文本：离线测试用它守住「共享行里必须能被压住」这几条规则。
+        CSS,
       },
     }
   },
